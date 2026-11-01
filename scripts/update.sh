@@ -8,8 +8,14 @@ clear
 DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
 source "$DOTFILES_DIR/core.sh" || { echo "Core environment not found"; exit 1; }
 
+# Global error counter to track failures across steps without stopping execution
+ERROR_COUNT=0
+typeset -a ERROR_LIST
+
 # --- 🚨 Error Handling Strategy ---
-# Custom error handler for the update process
+# Global error trap & custom handler: Catches unhandled critical failures
+# (e.g., syntax/runtime crashes, missing dependencies, or unexpected shell errors)
+# and safely terminates the script with a systemd-compatible exit code.
 _on_error() {
     local exit_code=$?
     local line_number=$1
@@ -119,16 +125,37 @@ update_os() {
         sudo pacman-mirrors --fasttrack 10
     fi
 
+    # --- Pacman Upgrade ---
     log_info "📦 [PACMAN] Running system upgrade..."
-    sudo pacman -Syyu --noconfirm && log_success "📦 [PACMAN] System packages updated."
+    if sudo pacman -Syyu --noconfirm; then
+        log_success "📦 [PACMAN] System packages updated."
+    else
+        log_error "❌ [PACMAN] System packages upgrade failed or package conflict detected!"
+        ((ERROR_COUNT++))
+        ERROR_LIST+=("1.1 System Packages (Pacman Upgrade)")
+    fi
 
+    # --- YAY / AUR Upgrade ---
     log_info "📦 [YAY] Running AUR upgrade (as user)..."
     # Using </dev/null to prevent hanging on interactive prompts (e.g. PGP keys)
-    run_as_user "yay -Syu --noconfirm --needed </dev/null" && log_success "📦 [YAY] Packages updated."
+    if run_as_user "yay -Syu --noconfirm --needed </dev/null"; then
+        log_success "📦 [YAY] AUR Packages updated."
+    else
+        log_error "❌ [YAY] AUR packages upgrade failed!"
+        ((ERROR_COUNT++))
+        ERROR_LIST+=("1.2 AUR Packages (Yay Upgrade)")
+    fi
 
+    # --- Flatpak Upgrade ---
     if command -v flatpak >/dev/null 2>&1; then
         log_info "📦 [FLATPAK] Checking for updates..."
-        flatpak update -y && log_success "📦 [FLATPAK] Runtimes updated."
+        if flatpak update -y; then
+            log_success "📦 [FLATPAK] Runtimes updated."
+        else
+            log_error "❌ [FLATPAK] Flatpak runtimes upgrade failed!"
+            ((ERROR_COUNT++))
+            ERROR_LIST+=("1.3 Flatpak Runtimes")
+        fi
     fi
 }
 
@@ -138,31 +165,51 @@ update_tooling() {
 
     if command -v bun >/dev/null 2>&1; then
         log_info "🚀 [BUN] Upgrading..."
-        run_as_user bun upgrade && log_success "🚀 [BUN] Runtime upgraded."
+        if run_as_user "bun upgrade"; then
+            log_success "🚀 [BUN] Runtime upgraded."
+        else
+            log_error "❌ [BUN] Runtime upgrade failed!"
+            ((ERROR_COUNT++))
+            ERROR_LIST+=("2.1 Tooling (Bun Upgrade)")
+        fi
     fi
 
     if command -v pnpm >/dev/null 2>&1; then
-      log_info "🟡 [PNPM] Upgrading binary and global packages..."
-      run_as_user "pnpm self-update && \
-                   pnpm update -g && \
-                   pnpm store prune"
-      log_success "🟡 [PNPM] Binary and global packages upgraded."
+        log_info "🟡 [PNPM] Upgrading binary and global packages..."
+        if run_as_user "pnpm self-update && pnpm update -g && pnpm store prune"; then
+            log_success "🟡 [PNPM] Binary and global packages upgraded."
+        else
+            log_error "❌ [PNPM] Binary and global packages upgrade failed!"
+            ((ERROR_COUNT++))
+            ERROR_LIST+=("2.2 Tooling (PNPM Update)")
+        fi
     fi
 
     if command -v rustup >/dev/null 2>&1; then
         log_info "🦀 [RUST] Updating stable toolchain..."
-        run_as_user rustup update stable && log_success "🦀 [RUST] Toolchain updated."
+        if run_as_user "rustup update stable"; then
+            log_success "🦀 [RUST] Toolchain updated."
+        else
+            log_error "❌ [RUST] Toolchain update failed!"
+            ((ERROR_COUNT++))
+            ERROR_LIST+=("2.3 Tooling (Rustup Update)")
+        fi
     fi
 
     if command -v fnm >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
         # Dynamically detect current node version
         local current_node=$(run_as_user "eval \"\$(fnm env)\" && fnm current")
         log_info "🟢 [NPM/FNM] Updating global packages for $current_node..."
-        run_as_user bash -c "eval \"\$(fnm env)\" && \
+        if run_as_user bash -c "eval \"\$(fnm env)\" && \
                     npm install -g npm@latest --silent && \
                     npm update -g --no-audit --no-fund && \
-                    npm cache verify"
-        log_success "🟢 [NPM/FNM] Global NPM packages updated for $current_node."
+                    npm cache verify"; then
+            log_success "🟢 [NPM/FNM] Global NPM packages updated for $current_node."
+        else
+            log_error "❌ [NPM/FNM] Global NPM packages update failed for $current_node!"
+            ((ERROR_COUNT++))
+            ERROR_LIST+=("2.4 Tooling (NPM/FNM Global Packages)")
+        fi
     fi
 }
 
@@ -221,16 +268,30 @@ check_health() {
 # --- Main Logic ---
 main() {
     setup_env "$1"
+
     update_os
     update_tooling
     run_maintenance
     check_health
 
-    log_success "===== UPDATE COMPLETED SUCCESSFULLY AT $(date) ====="
-    log_info "Log location: ${YELLOW}$CURRENT_LOG_FILE${NC}"
+    # Final Evaluation & Error Summary Report
+    if [[ $ERROR_COUNT -eq 0 ]]; then
+        log_success "===== UPDATE COMPLETED SUCCESSFULLY AT $(date) ====="
+        log_info "Log location: ${YELLOW}$CURRENT_LOG_FILE${NC}"
+        send_notification "Update Complete" "System maintenance ($MODE mode) finished successfully! ✅" "normal" "emblem-ok"
+    else
+        log_error "⚠️ ===== UPDATE COMPLETED WITH $ERROR_COUNT ERROR(S) AT $(date) ====="
+        log_error "Failed Sections / Components Summary:"
 
-    # Notify completion based on mode
-    send_notification "Update Complete" "System maintenance ($MODE mode) finished successfully! ✅" "normal" "emblem-ok"
+        local idx=1
+        for err in "${ERROR_LIST[@]}"; do
+            log_error "  $idx. $err"
+            ((idx++))
+        done
+
+        log_info "Log location: ${YELLOW}$CURRENT_LOG_FILE${NC}"
+        send_notification "Update Finished with Errors" "Finished with $ERROR_COUNT error(s). Check logs! ⚠️" "normal" "dialog-warning"
+    fi
 }
 
 main "$@"
