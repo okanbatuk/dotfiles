@@ -200,11 +200,13 @@ update_tooling() {
         # Dynamically detect current node version
         local current_node=$(run_as_user "eval \"\$(fnm env)\" && fnm current")
         log_info "🟢 [NPM/FNM] Updating global packages for $current_node..."
-        if run_as_user bash -c "eval \"\$(fnm env)\" && \
-                    npm install -g npm@latest --silent && \
+
+        # Export fnm path and evaluate environment variables inside a bash subshell
+        if run_as_user bash -c "export PATH=\"\$HOME/.local/share/fnm:\$PATH\" && \
+                    eval \"\$(fnm env)\" && \
                     npm update -g --no-audit --no-fund && \
                     npm cache verify"; then
-            log_success "🟢 [NPM/FNM] Global NPM packages updated for $current_node."
+            log_success "🟢 [NPM/FNM] Global NPM packages updated successfully for $current_node."
         else
             log_error "❌ [NPM/FNM] Global NPM packages update failed for $current_node!"
             ((ERROR_COUNT++))
