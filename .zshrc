@@ -3,7 +3,6 @@
 # --- 🔄 Path & Environment ---
 # Ensure unique PATH entries and load environment variables
 typeset -U path PATH
-[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"
 
 # Initialize completion system with caching
 autoload -Uz compinit
@@ -73,6 +72,15 @@ precmd() { print -Pn "\e]0;%n@%m: %~\a" }
 if command -v fnm &> /dev/null; then
   eval "$(fnm env --use-on-cd --shell zsh)"
 fi
+
+local priority_paths=(
+  "$PNPM_HOME"
+)
+
+for p in "${(@Oa)priority_paths}"; do
+  [[ -n "$p" && -d "$p" ]] && path=("$p" $path)
+done
+typeset -U path PATH
 
 # Prompt & Navigation
 export STARSHIP_ZLE_KEYMAP_SELECT=0
